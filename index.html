@@ -1864,8 +1864,9 @@ footer{background:var(--white);color:var(--gray-600);padding:56px 0 28px;border-
           <div class="form-upload-row">
             <button type="button" class="form-upload-btn" id="caf-upload-trigger">Upload</button>
             <span class="form-upload-name" id="caf-upload-name">No file chosen</span>
-            <input type="file" name="cv" id="caf-upload-input" required hidden>
+            <input type="file" id="caf-upload-input" accept=".pdf,.doc,.docx" required hidden>
           </div>
+          <p class="form-hint" style="margin:6px 0 0;font-size:.8rem;opacity:.7">PDF, DOC or DOCX, up to 5 MB.</p>
         </div>
 
         <div class="form-group">
@@ -2273,6 +2274,39 @@ footer{background:var(--white);color:var(--gray-600);padding:56px 0 28px;border-
     document.addEventListener('jd:intro-flyaway', () => playNavTagline(700));
   }
 
+  // CV files are uploaded straight to Supabase Storage (Formspree's plan does not
+  // allow file uploads). Formspree then emails the details plus a link to the CV.
+  // Setup SQL: supabase/cv-storage.sql. The anon key is public by design.
+  const CV_STORAGE = {
+    url: 'https://tkwubsnzhzhplnnlkmcp.supabase.co',
+    anonKey: 'sb_publishable_mAxvu79PBs71gnm-NDILUA_v7O16nSq', // publishable key: safe to expose
+    bucket: 'cv-submissions',
+    maxBytes: 5 * 1024 * 1024,
+    extensions: ['pdf', 'doc', 'docx']
+  };
+  const CV_FALLBACK = 'Please email your CV to partners@jondavidsongroup.com instead.';
+
+  async function uploadCv(file){
+    const fail = (m) => { const err = new Error(m); err.userMessage = m; return err; };
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (!CV_STORAGE.extensions.includes(ext)) throw fail('Please upload your CV as a PDF, DOC or DOCX file.');
+    if (file.size > CV_STORAGE.maxBytes) throw fail('Your CV is larger than 5 MB. Please upload a smaller file.');
+    if (!CV_STORAGE.url || !CV_STORAGE.anonKey) throw fail('CV upload is temporarily unavailable. ' + CV_FALLBACK);
+    const safeName = file.name.replace(/[^A-Za-z0-9._-]+/g, '_').slice(-80);
+    const path = crypto.randomUUID() + '/' + safeName;
+    const res = await fetch(CV_STORAGE.url + '/storage/v1/object/' + CV_STORAGE.bucket + '/' + path, {
+      method: 'POST',
+      headers: {
+        'apikey': CV_STORAGE.anonKey,
+        'Content-Type': file.type || 'application/octet-stream',
+        'x-upsert': 'false'
+      },
+      body: file
+    });
+    if (!res.ok) throw fail('We could not upload your CV. ' + CV_FALLBACK);
+    return CV_STORAGE.url + '/storage/v1/object/public/' + CV_STORAGE.bucket + '/' + path;
+  }
+
   function wireContactForm({ formId, uploadTriggerId, uploadInputId, uploadNameId, statusId, submitBtnId, successMessage, submitLabel }){
     const form = document.getElementById(formId);
     if (!form) return;
@@ -2299,9 +2333,15 @@ footer{background:var(--white);color:var(--gray-600);padding:56px 0 28px;border-
       submitBtn.disabled = true;
       submitBtn.textContent = 'Sending…';
       try {
+        const body = new FormData(form);
+        if (uploadInput) {
+          const file = uploadInput.files[0];
+          body.append('cvLink', await uploadCv(file));
+          body.append('cvFileName', file.name);
+        }
         const res = await fetch(form.action, {
           method: 'POST',
-          body: new FormData(form),
+          body,
           headers: { 'Accept': 'application/json' }
         });
         if (res.ok) {
@@ -2316,7 +2356,7 @@ footer{background:var(--white);color:var(--gray-600);padding:56px 0 28px;border-
           status.className = 'form-status visible error';
         }
       } catch (err) {
-        status.textContent = 'Network error — please check your connection and try again.';
+        status.textContent = err.userMessage || 'Network error — please check your connection and try again.';
         status.className = 'form-status visible error';
       } finally {
         submitBtn.disabled = false;
